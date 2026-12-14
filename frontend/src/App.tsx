@@ -33,6 +33,11 @@ async function api(path: string, options: RequestInit = {}) {
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     const message = body?.error?.message || body?.detail || `Request failed (${response.status})`
+    if (response.status === 401 && path !== '/api/auth/login') {
+      localStorage.removeItem('cyber_token')
+      localStorage.removeItem('cyber_user')
+      window.dispatchEvent(new Event('cyber-auth-expired'))
+    }
     throw new Error(message)
   }
   return response.json()
@@ -213,7 +218,16 @@ return <><header className="page-header"><div><p className="eyebrow">ASSESSMENT 
 function Settings(){return <><header className="page-header"><div><p className="eyebrow">PLATFORM</p><h1>Settings & Access</h1></div></header><section className="dashboard-grid"><article className="panel"><div className="panel-head"><h2>Current configuration</h2></div><label>API endpoint<input value={API} readOnly/></label><label>Database<input value="SQLite (local development)" readOnly/></label></article><article className="panel"><div className="panel-head"><h2>Roles</h2></div><div className="role-row"><b>Administrator</b><span>Full platform management</span></div><div className="role-row"><b>Security Analyst</b><span>Monitoring and incident investigation</span></div><div className="role-row"><b>Researcher</b><span>Experiments and model analytics</span></div></article></section></>}
 
 export default function App() {
-  const [user,setUser]=useState<any>(()=>{const value=localStorage.getItem('cyber_user');return value?JSON.parse(value):null})
+  const [user,setUser]=useState<any>(()=>{
+    if (!localStorage.getItem('cyber_token')) return null
+    const value=localStorage.getItem('cyber_user')
+    try { return value?JSON.parse(value):null } catch { return null }
+  })
+  useEffect(()=>{
+    const handleExpired=()=>setUser(null)
+    window.addEventListener('cyber-auth-expired',handleExpired)
+    return ()=>window.removeEventListener('cyber-auth-expired',handleExpired)
+  },[])
   const login=(u:any)=>{localStorage.setItem('cyber_user',JSON.stringify(u));setUser(u)}
   const logout=()=>{localStorage.removeItem('cyber_token');localStorage.removeItem('cyber_user');setUser(null)}
   return <BrowserRouter><Routes>{user?<Route path="/*" element={<AppShell user={user} onLogout={logout}/>}/>:<Route path="/*" element={<Login onLogin={login}/>}/>}</Routes></BrowserRouter>
