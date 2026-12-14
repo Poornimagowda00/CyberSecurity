@@ -1,0 +1,78 @@
+import json, os
+import numpy as np
+from xgboost import XGBClassifier
+from sklearn.ensemble import RandomForestClassifier, IsolationForest
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
+from sklearn.model_selection import train_test_split
+import joblib
+
+FEATURES = ["packet_count","bytes_transferred","duration","packet_rate","failed_logins","unique_connections","protocol_code","destination_port","source_frequency","asset_criticality","vulnerability_score","historical_incidents"]
+CLASSES = ["NORMAL","DDOS","BRUTE_FORCE","PORT_SCAN","DATA_TRANSFER","MALWARE","INSIDER","UNAUTHORIZED_ACCESS"]
+
+class MLService:
+    def __init__(self):
+        self.rf = None
+        self.iso = None
+        self.xgb = None
+        self.metrics = {}
+        self.feature_importance = {}
+
+    def train(self, seed=42):
+        rng = np.random.default_rng(seed)
+        rows=[]; labels=[]
+        for i in range(4800):
+            cls = i % len(CLASSES)
+            if cls == 0:
+                row=[rng.integers(20,180),rng.integers(2_000,50_000),rng.uniform(.1,8),rng.uniform(1,30),rng.integers(0,2),rng.integers(1,5),rng.integers(0,3),rng.choice([80,443,22,53]),rng.uniform(.1,5),rng.integers(20,70),rng.integers(10,50),rng.integers(0,2)]
+            else:
+                row=[rng.integers(300,5000),rng.integers(100_000,20_000_000),rng.uniform(.1,30),rng.uniform(20,500),rng.integers(0,40),rng.integers(5,50),rng.integers(0,3),rng.choice([22,80,443,445,3389]),rng.uniform(5,100),rng.integers(40,100),rng.integers(40,100),rng.integers(0,8)]
+            rows.append(row); labels.append(CLASSES[cls])
+        X=np.asarray(rows); y=np.asarray(labels)
+        Xtr,Xte,ytr,yte=train_test_split(X,y,test_size=.25,random_state=seed,stratify=y)
+        self.rf=RandomForestClassifier(n_estimators=120,max_depth=14,random_state=seed,class_weight="balanced",n_jobs=-1)
+        self.rf.fit(Xtr,ytr)
+        preds=self.rf.predict(Xte)
+        binary_y=(yte!="NORMAL").astype(int); binary_p=(preds!="NORMAL").astype(int)
+        self.iso=IsolationForest(n_estimators=150,contamination=.12,random_state=seed,n_jobs=-1)
+        self.iso.fit(Xtr)
+        class_to_id={name:index for index,name in enumerate(CLASSES)}
+        ytr_ids=np.asarray([class_to_id[value] for value in ytr])
+        yte_ids=np.asarray([class_to_id[value] for value in yte])
+        self.xgb=XGBClassifier(n_estimators=100,max_depth=6,learning_rate=.12,objective="multi:softprob",num_class=len(CLASSES),random_state=seed,n_jobs=-1)
+        self.xgb.fit(Xtr,ytr_ids)
+        cm=confusion_matrix(yte,preds,labels=CLASSES).tolist()
+        self.metrics={
+            "accuracy":round(float(accuracy_score(yte,preds)),4),
+            "precision":round(float(precision_score(yte,preds,average="weighted",zero_division=0)),4),
+            "recall":round(float(recall_score(yte,preds,average="weighted",zero_division=0)),4),
+            "f1_score":round(float(f1_score(yte,preds,average="weighted",zero_division=0)),4),
+            "false_positive_rate":round(float(((binary_y==0)&(binary_p==1)).sum()/max((binary_y==0).sum(),1)),4),
+            "roc_auc":round(float(roc_auc_score(binary_y,self.rf.predict_proba(Xte).max(axis=1))),4),
+            "confusion_matrix":cm,
+            "dataset_rows":len(rows),"training_rows":len(Xtr),"test_rows":len(Xte)
+        }
+        self.feature_importance={name:round(float(value),4) for name,value in zip(FEATURES,self.rf.feature_importances_)}
+        os.makedirs("trained_models",exist_ok=True)
+        joblib.dump(self.rf,"trained_models/random_forest.joblib")
+        joblib.dump(self.iso,"trained_models/isolation_forest.joblib")
+        joblib.dump(self.xgb,"trained_models/xgboost.joblib")
+        with open("trained_models/model_metadata.json","w") as f:
+            json.dump({"version":"1.0.0","metrics":self.metrics,"feature_importance":self.feature_importance},f)
+
+    def predict(self, payload: dict):
+        if self.rf is None:
+            self.train()
+        protocol={"TCP":0,"UDP":1,"ICMP":2}.get(str(payload.get("protocol","TCP")).upper(),0)
+        values=[payload.get("packet_count",100),payload.get("bytes_transferred",10000),payload.get("duration",1),payload.get("packet_rate",10),payload.get("failed_logins",0),payload.get("unique_connections",3),protocol,payload.get("destination_port",443),payload.get("source_frequency",5),payload.get("asset_criticality",50),payload.get("vulnerability_score",50),payload.get("historical_incidents",1)]
+        X=np.asarray([values])
+        predicted=str(self.rf.predict(X)[0])
+        probabilities=self.rf.predict_proba(X)[0]
+        xgb_id=int(self.xgb.predict(X)[0])
+        xgb_predicted=CLASSES[xgb_id]
+        confidence=float(probabilities.max())
+        anomaly_score=float(-self.iso.score_samples(X)[0])
+        ranked=sorted(zip(FEATURES,X[0],self.rf.feature_importances_),key=lambda item:abs(float(item[1]))*float(item[2]),reverse=True)[:4]
+        top=[{"feature":name,"value":round(float(value),2),"importance":round(float(imp),4)} for name,value,imp in ranked]
+        return {"predicted_class":predicted,"confidence":round(confidence,4),"xgboost_prediction":xgb_predicted,"anomaly_score":round(anomaly_score,4),"top_factors":top,"model_version":"1.0.0"}
+
+ml_service=MLService()
