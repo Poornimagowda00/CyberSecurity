@@ -6,11 +6,18 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key)\b\s*[:=]\s*[\"'][^\"'\n]{8,}[\"']"),
+)
+
 class GitService:
     def __init__(self, root: Path = PROJECT_ROOT):
         self.root = root
 
-    def run(self, *args: str, timeout: int = 120):
+    def run(self, *args: str, timeout: int = 120, strip: bool = True):
         completed = subprocess.run(
             list(args), cwd=self.root, capture_output=True, text=True,
             timeout=timeout, check=False,
@@ -18,8 +25,8 @@ class GitService:
         return {
             "success": completed.returncode == 0,
             "code": completed.returncode,
-            "stdout": completed.stdout.strip(),
-            "stderr": completed.stderr.strip(),
+            "stdout": completed.stdout.strip() if strip else completed.stdout,
+            "stderr": completed.stderr.strip() if strip else completed.stderr,
         }
 
     def git_available(self):
@@ -52,6 +59,17 @@ class GitService:
         result = self.run("git", "branch", "--show-current")
         return result["stdout"] or "main"
 
+    def latest_commit(self):
+        commit = self.run("git", "log", "-1", "--format=%H%x00%cI%x00%s")
+        if not commit["success"] or not commit["stdout"]:
+            return {"id": "", "timestamp": "", "subject": ""}
+        parts = commit["stdout"].split("\x00", 2)
+        return {
+            "id": parts[0],
+            "timestamp": parts[1] if len(parts) > 1 else "",
+            "subject": parts[2] if len(parts) > 2 else "",
+        }
+
     def remotes(self):
         result = self.run("git", "remote", "-v")
         remotes = []
@@ -68,7 +86,7 @@ class GitService:
     def status(self):
         if not self.is_repository():
             return {"initialized": False, "branch": "", "changed_files": [], "changed_count": 0, "remotes": [], "has_conflicts": False}
-        porcelain = self.run("git", "status", "--porcelain=v1")
+        porcelain = self.run("git", "status", "--porcelain=v1", strip=False)
         files = []
         conflicts = []
         for line in porcelain["stdout"].splitlines():
@@ -81,6 +99,8 @@ class GitService:
         return {
             "initialized": True,
             "branch": self.branch(),
+            "repository_url": next((remote["url"] for remote in self.remotes() if remote["name"] == "origin"), ""),
+            "latest_commit": self.latest_commit(),
             "changed_files": files,
             "changed_count": len(files),
             "remotes": self.remotes(),
@@ -113,13 +133,22 @@ class GitService:
             raise RuntimeError(result["stderr"] or "Could not add GitHub remote")
         return {"connected": True, "remote":"origin", "url":url}
 
-    def check_secrets(self):
+    def check_secrets(self, paths=None):
         suspicious = []
-        for path in self.root.rglob("*"):
+        candidates = [self.root / path for path in paths] if paths else self.root.rglob("*")
+        for path in candidates:
             if not path.is_file() or ".git" in path.parts:
                 continue
             name = path.name.lower()
             if (name == ".env" or name == "credentials.json" or name.endswith(".pem") or name.endswith(".key")):
+                suspicious.append(str(path.relative_to(self.root)))
+            if name.endswith((".db", ".sqlite", ".sqlite3")):
+                suspicious.append(str(path.relative_to(self.root)))
+            try:
+                content = path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if any(pattern.search(content) for pattern in SECRET_PATTERNS):
                 suspicious.append(str(path.relative_to(self.root)))
         return sorted(set(suspicious))
 
@@ -130,7 +159,8 @@ class GitService:
             self.initialize()
         if self.status()["has_conflicts"]:
             raise RuntimeError("Merge conflicts detected. Resolve them before pushing.")
-        secret_files = self.check_secrets()
+        changed_paths = [item["path"] for item in self.status()["changed_files"]]
+        secret_files = self.check_secrets(changed_paths)
         if secret_files:
             raise RuntimeError("Secret or private files detected: " + ", ".join(secret_files[:10]))
         add = self.run("git", "add", "--all")
@@ -155,10 +185,10 @@ class GitService:
         remotes = self.remotes()
         if not any(remote["name"] == "origin" for remote in remotes):
             raise RuntimeError("No origin remote is configured")
-        branch_result = self.run("git", "branch", "-M", "main")
-        if not branch_result["success"]:
-            raise RuntimeError(branch_result["stderr"] or "Could not set main branch")
-        push = self.run("git", "push", "-u", "origin", "main", timeout=300)
+        branch = self.branch()
+        if not branch or branch == "HEAD":
+            raise RuntimeError("Detached HEAD detected. Check out an approved branch before pushing.")
+        push = self.run("git", "push", "-u", "origin", branch, timeout=300)
         if not push["success"]:
             message = push["stderr"] or push["stdout"] or "Push failed"
             if "authentication" in message.lower() or "permission denied" in message.lower():
@@ -166,15 +196,52 @@ class GitService:
             elif "rejected" in message.lower():
                 message = "Push rejected. Pull latest changes or resolve remote differences before pushing."
             raise RuntimeError(message)
-        return {"pushed": True, "branch": "main", "output": push["stdout"] or push["stderr"]}
+        remote = self.verify_remote()
+        return {
+            "pushed": True,
+            "branch": branch,
+            "output": push["stdout"] or push["stderr"],
+            "remote_commit": remote["remote_commit"],
+            "remote_verified": remote["matches_local"],
+        }
 
     def pull(self):
         if not any(remote["name"] == "origin" for remote in self.remotes()):
             raise RuntimeError("No origin remote is configured")
-        pull = self.run("git", "pull", "--ff-only", "origin", "main", timeout=300)
+        branch = self.branch()
+        if not branch or branch == "HEAD":
+            raise RuntimeError("Detached HEAD detected. Check out an approved branch before pulling.")
+        pull = self.run("git", "pull", "--ff-only", "origin", branch, timeout=300)
         if not pull["success"]:
             raise RuntimeError(pull["stderr"] or "Pull failed")
         return {"pulled": True, "output": pull["stdout"]}
+
+    def verify_remote(self):
+        if not any(remote["name"] == "origin" for remote in self.remotes()):
+            raise RuntimeError("No origin remote is configured")
+        branch = self.branch()
+        if not branch or branch == "HEAD":
+            raise RuntimeError("Detached HEAD detected. Check out an approved branch before verification.")
+        fetch = self.run("git", "fetch", "--no-tags", "origin", branch, timeout=300)
+        if not fetch["success"]:
+            message = fetch["stderr"] or fetch["stdout"] or "Remote verification failed"
+            if "authentication" in message.lower() or "permission denied" in message.lower():
+                message = "GitHub authentication or permission denied. Configure Git Credential Manager or SSH keys."
+            raise RuntimeError(message)
+        remote_commit = self.run("git", "rev-parse", "FETCH_HEAD")
+        if not remote_commit["success"]:
+            raise RuntimeError(remote_commit["stderr"] or "Could not read the remote commit")
+        local_commit = self.run("git", "rev-parse", "HEAD")
+        if not local_commit["success"]:
+            raise RuntimeError(local_commit["stderr"] or "Could not read the local commit")
+        timestamp = self.run("git", "log", "-1", "--format=%cI", "FETCH_HEAD")
+        return {
+            "branch": branch,
+            "remote_commit": remote_commit["stdout"],
+            "remote_commit_timestamp": timestamp["stdout"] if timestamp["success"] else "",
+            "local_commit": local_commit["stdout"],
+            "matches_local": remote_commit["stdout"] == local_commit["stdout"],
+        }
 
 
 git_service = GitService()

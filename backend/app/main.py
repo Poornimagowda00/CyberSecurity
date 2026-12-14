@@ -12,9 +12,11 @@ from app.models import *
 from app.security import hash_password, verify_password, create_token, decode_token
 from app.ml_service import ml_service
 from app.git_service import git_service
+from app.render_service import render_service
 
 app=FastAPI(title="CYBER TWIN AI",version="1.0.0")
-app.add_middleware(CORSMiddleware,allow_origins=["*"],allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
+allowed_origins = [origin.strip() for origin in os.getenv("CORS_ALLOWED_ORIGINS", "*").split(",") if origin.strip()]
+app.add_middleware(CORSMiddleware,allow_origins=allowed_origins,allow_credentials=False,allow_methods=["*"],allow_headers=["*"])
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
@@ -59,6 +61,10 @@ class PredictionRequest(BaseModel):
 @app.get("/")
 def backend_root():
     return {"name":"CYBER TWIN AI API","status":"ONLINE","docs":"/docs","api":"/openapi.json"}
+
+@app.get("/health")
+def health():
+    return {"status":"healthy","service":"cyber-twin-backend"}
 
 class GitConnectRequest(BaseModel):
     repository_url:str
@@ -158,6 +164,19 @@ def git_pull(user:User=Depends(current_user)):
         return git_service.pull()
     except RuntimeError as exc:
         raise HTTPException(400, str(exc))
+
+@app.get("/api/git/verify")
+def git_verify(user:User=Depends(current_user)):
+    try:
+        return git_service.verify_remote()
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.get("/api/deployment/status")
+def deployment_status(user:User=Depends(current_user)):
+    github = git_service.status()
+    github["secret_files"] = git_service.check_secrets()
+    return {"github": github, "render": render_service.status()}
 
 @app.get("/api/dashboard")
 def dashboard(db:Session=Depends(get_db),user:User=Depends(current_user)):

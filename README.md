@@ -64,6 +64,14 @@ Authentication uses Git Credential Manager or SSH keys configured outside the pr
 
 GitHub push is intentionally not considered successful until Git reports a successful push and the origin remote exists.
 
+For explicit automatic synchronization, run:
+
+```powershell
+.\sync.ps1 -Mode Automatic -ApprovedBranch main -DelaySeconds 10
+```
+
+Automatic mode requires an explicit launch, checks the approved branch, scans changed files for secrets, never force-pushes, and stops on merge or remote divergence. Manual mode is the default and requires typing `PUSH` before publication.
+
 ## Data and model methodology
 
 The system trains on a reproducible synthetic dataset when the backend starts. This avoids requiring public dataset downloads or paid APIs. It does not claim to use a real public dataset until one is added and measured. Random Forest, Isolation Forest and XGBoost models are persisted under `trained_models/`.

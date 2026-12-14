@@ -1,6 +1,13 @@
 import hashlib, hmac, secrets, time
+import os
+
 from jose import jwt, JWTError
-SECRET = "change-this-secret-in-production"
+
+SECRET = os.getenv("JWT_SECRET", "")
+if not SECRET:
+    if os.getenv("ENVIRONMENT", "").lower() == "production":
+        raise RuntimeError("JWT_SECRET is required in production")
+    SECRET = "change-this-secret-in-production"
 ALGORITHM = "HS256"
 
 def hash_password(password: str) -> str:

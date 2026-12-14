@@ -6,6 +6,25 @@ import './App.css'
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
+interface RenderStatus {
+  status?: string
+  latest_deployed_commit?: string
+  latest_deployment_timestamp?: string
+  failure_message?: string
+  message?: string
+}
+
+interface DeploymentStatus {
+  github: unknown
+  render: Record<string, RenderStatus>
+}
+
+interface RemoteVerification {
+  remote_commit?: string
+  remote_commit_timestamp?: string
+  matches_local?: boolean
+}
+
 async function api(path: string, options: RequestInit = {}) {
   const token = localStorage.getItem('cyber_token')
   const response = await fetch(`${API}${path}`, {
@@ -33,7 +52,7 @@ function Login({ onLogin }: { onLogin: (user: any) => void }) {
       localStorage.setItem('cyber_token', data.access_token)
       onLogin(data.user)
       navigate('/')
-    } catch (e) { setError('Login failed. Check the credentials and API connection.') }
+    } catch { setError('Login failed. Check the credentials and API connection.') }
   }
   return <main className="login-page"><section className="login-panel"><div className="brand-lockup"><ShieldCheck size={38}/><div><b>CYBER TWIN</b><span>AI SECURITY PLATFORM</span></div></div><form onSubmit={submit}><p className="eyebrow">SECURE ACCESS</p><h1>Command Center</h1><label>Email address<input value={email} onChange={e => setEmail(e.target.value)} type="email" required /></label><label>Password<input value={password} onChange={e => setPassword(e.target.value)} type="password" required /></label>{error && <div className="error">{error}</div>}<button className="primary wide" type="submit">Sign in <ShieldCheck size={18}/></button><div className="demo-credentials">Demo: admin@cybertwin.ai / admin123</div></form></section><aside className="login-visual"><div className="radar"><div/><span/><span/><span/></div><p>AI-DRIVEN DIGITAL TWIN</p></aside></main>
 }
@@ -101,26 +120,31 @@ function Experiments() {
 
 function GitHubPush() {
   const [status,setStatus]=useState<any>(null)
+  const [deployment,setDeployment]=useState<DeploymentStatus|null>(null)
+  const [remote,setRemote]=useState<RemoteVerification|null>(null)
   const [repository,setRepository]=useState('')
   const [message,setMessage]=useState('Project update')
   const [confirmed,setConfirmed]=useState(false)
   const [busy,setBusy]=useState(false)
   const [result,setResult]=useState('')
   const [error,setError]=useState('')
-  const refresh=async()=>{setError('');try{setStatus(await api('/api/git/status'))}catch(e:any){setError(e.message)}}
+  const refresh=async()=>{setError('');try{const data=await api('/api/deployment/status');setDeployment(data);setStatus(data.github)}catch(e:any){setError(e.message)}}
   useEffect(()=>{refresh()},[])
   const run=async(action:string,options:RequestInit={})=>{
     setBusy(true);setError('');setResult('')
-    try{const data=await api(action,options);setResult(JSON.stringify(data));await refresh()}catch(e:any){setError(e.message)}finally{setBusy(false)}
+    try{const data=await api(action,options);setResult(JSON.stringify(data));await refresh();return data}catch(e:any){setError(e.message);return null}finally{setBusy(false)}
   }
   const initialize=()=>run('/api/git/init',{method:'POST'})
   const connect=()=>run('/api/git/connect',{method:'POST',body:JSON.stringify({repository_url:repository})})
   const pull=()=>run('/api/git/pull',{method:'POST'})
   const commit=()=>run('/api/git/commit',{method:'POST',body:JSON.stringify({message,confirmed})})
   const push=()=>run('/api/git/push',{method:'POST',body:JSON.stringify({confirmed})})
+  const verify=async()=>{const data=await run('/api/git/verify');if(data)setRemote(data)}
   return <><header className="page-header"><div><p className="eyebrow">SOURCE CONTROL</p><h1>GitHub Repository Push</h1></div><button className="status-button" onClick={refresh} disabled={busy}><GitBranch size={14}/> REFRESH STATUS</button></header>
     <section className="dashboard-grid"><article className="panel"><div className="panel-head"><div><p>REPOSITORY CONNECTION</p><h2>GitHub Remote</h2></div><GitBranch size={18}/></div><div style={{padding:16}}><label>Repository URL<input value={repository} onChange={e=>setRepository(e.target.value)} placeholder="https://github.com/user/cyber-twin-ai.git"/></label><div style={{display:'flex',gap:8,marginTop:12}}><button className="primary" onClick={initialize} disabled={busy}>Initialize Git</button><button className="status-button" onClick={connect} disabled={busy||!repository}>Connect Repository</button></div></div></article>
     <article className="panel"><div className="panel-head"><div><p>WORKTREE STATUS</p><h2>{status?.branch ? `Branch: ${status.branch}` : 'Repository status'}</h2></div></div><div style={{padding:16}}><div className="risk-legend" style={{justifyContent:'flex-start',fontSize:12}}><span>Git: <b>{status?.git_installed?'Installed':'Unavailable'}</b></span><span>Initialized: <b>{status?.initialized?'Yes':'No'}</b></span><span>Changed: <b>{status?.changed_count||0}</b></span></div>{status?.secret_files?.length>0&&<div className="error" style={{marginTop:12}}>Secret/private files detected: {status.secret_files.join(', ')}</div>}</div></article></section>
+    <section className="dashboard-grid"><article className="panel"><div className="panel-head"><div><p>GITHUB SYNCHRONIZATION</p><h2>Repository Status</h2></div></div><div style={{padding:16}}><div className="risk-legend" style={{justifyContent:'flex-start',fontSize:12}}><span>Repository: <b>{status?.repository_url||'Not connected'}</b></span><span>Branch: <b>{status?.branch||'Unknown'}</b></span><span>Latest commit: <b>{status?.latest_commit?.id?.slice(0,12)||'None'}</b></span></div><div style={{marginTop:12}}><button className="status-button" onClick={verify} disabled={busy||!status?.remotes?.length}>VERIFY REMOTE COMMIT</button></div>{remote&&<div className="success" style={{marginTop:12}}>Remote commit {remote.remote_commit?.slice(0,12)} · {remote.matches_local?'matches local':'does not match local'} · {remote.remote_commit_timestamp}</div>}</div></article>
+    <article className="panel"><div className="panel-head"><div><p>RENDER DEPLOYMENT</p><h2>Production Status</h2></div></div><div style={{padding:16}}>{['frontend','backend'].map(name=>{const item=deployment?.render?.[name];return <div key={name} style={{marginBottom:14}}><b>{name.toUpperCase()}</b><div style={{fontSize:12,marginTop:5}}>Status: <b>{item?.status||'unknown'}</b></div>{item?.latest_deployed_commit&&<div style={{fontSize:12}}>Commit: {item.latest_deployed_commit.slice(0,12)}</div>}{item?.latest_deployment_timestamp&&<div style={{fontSize:12}}>Timestamp: {item.latest_deployment_timestamp}</div>}{item?.failure_message&&<div className="error" style={{marginTop:6}}>{item.failure_message}</div>}{item?.message&&<div style={{fontSize:12,color:'#9aabc0',marginTop:5}}>{item.message}</div>}</div>})}</div></article></section>
     <section className="dashboard-grid"><article className="panel"><div className="panel-head"><div><p>FILES READY TO UPLOAD</p><h2>Changed Files</h2></div></div><div className="asset-list">{status?.changed_files?.length?status.changed_files.map((f:any)=><div className="asset-row" key={f.path}><div className="device-dot"><GitBranch size={16}/></div><div><b>{f.path}</b><span>{f.status}</span></div></div>):<div className="empty">No changed files detected.</div>}</div></article>
     <article className="panel"><div className="panel-head"><div><p>CONFIRMED UPLOAD</p><h2>Commit and Push</h2></div></div><div style={{padding:16}}><label>Commit message<input value={message} onChange={e=>setMessage(e.target.value)}/></label><label style={{display:'flex',alignItems:'center',gap:8}}><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} style={{width:16,height:16,margin:0}}/> I confirm staging and pushing to the selected remote</label><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button className="status-button" onClick={pull} disabled={busy||!status?.initialized}>Pull Latest</button><button className="primary" onClick={commit} disabled={busy||!confirmed}>Commit Changes</button><button className="primary" onClick={push} disabled={busy||!confirmed||!status?.remotes?.length}>Push to GitHub</button></div></div></article></section>
     {error&&<div className="error">{error}</div>}{result&&<div className="success">{result}</div>}</>

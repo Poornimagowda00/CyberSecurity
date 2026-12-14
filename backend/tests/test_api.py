@@ -29,6 +29,19 @@ def test_git_status_reports_repository_state():
     assert body['git_installed'] is True
     assert isinstance(body['changed_files'], list)
 
+def test_health_and_deployment_status():
+    health = client.get('/health')
+    assert health.status_code == 200
+    assert health.json()['status'] == 'healthy'
+
+    login = client.post('/api/auth/login', json={'email':'admin@cybertwin.ai','password':'admin123'})
+    token = login.json()['access_token']
+    response = client.get('/api/deployment/status', headers={'Authorization': f'Bearer {token}'})
+    assert response.status_code == 200
+    body = response.json()
+    assert body['github']['branch']
+    assert body['render']['frontend']['status'] in {'not_configured', 'error', 'live', 'build_in_progress', 'build_failed', 'deployed'}
+
 def test_missing_simulation_returns_structured_error():
     login = client.post('/api/auth/login', json={'email':'admin@cybertwin.ai','password':'admin123'})
     token = login.json()['access_token']
