@@ -1,4 +1,5 @@
 import json, random, os
+import threading
 from datetime import datetime
 from fastapi import FastAPI, Depends, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -85,7 +86,7 @@ Base.metadata.create_all(bind=engine)
 
 @app.on_event("startup")
 def startup():
-    ml_service.train()
+    threading.Thread(target=ml_service.load_models, daemon=True).start()
     db=next(get_db())
     if db.scalar(select(User)) is None:
         admin=User(email="admin@cybertwin.ai",name="Cyber Twin Admin",role="ADMINISTRATOR",password_hash=hash_password("admin123"))

@@ -1,10 +1,7 @@
-import json, os
-import numpy as np
-from xgboost import XGBClassifier
-from sklearn.ensemble import RandomForestClassifier, IsolationForest
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
-from sklearn.model_selection import train_test_split
-import joblib
+import json
+import os
+import threading
+from pathlib import Path
 
 FEATURES = ["packet_count","bytes_transferred","duration","packet_rate","failed_logins","unique_connections","protocol_code","destination_port","source_frequency","asset_criticality","vulnerability_score","historical_incidents"]
 CLASSES = ["NORMAL","DDOS","BRUTE_FORCE","PORT_SCAN","DATA_TRANSFER","MALWARE","INSIDER","UNAUTHORIZED_ACCESS"]
@@ -16,8 +13,46 @@ class MLService:
         self.xgb = None
         self.metrics = {}
         self.feature_importance = {}
+        self._load_lock = threading.Lock()
+        self._models_loaded = False
+        self._metadata_path = Path(__file__).resolve().parents[1] / "trained_models" / "model_metadata.json"
+        self._load_metadata()
+
+    def _load_metadata(self):
+        try:
+            metadata = json.loads(self._metadata_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        self.metrics = metadata.get("metrics", {})
+        self.feature_importance = metadata.get("feature_importance", {})
+
+    def load_models(self):
+        with self._load_lock:
+            if self._models_loaded:
+                return
+            import joblib
+
+            model_dir = self._metadata_path.parent
+            try:
+                self.rf = joblib.load(model_dir / "random_forest.joblib")
+                self.iso = joblib.load(model_dir / "isolation_forest.joblib")
+                self.xgb = joblib.load(model_dir / "xgboost.joblib")
+                self._models_loaded = True
+            except OSError:
+                self.train()
+
+    def _ensure_models(self):
+        if not self._models_loaded:
+            self.load_models()
 
     def train(self, seed=42):
+        import numpy as np
+        from sklearn.ensemble import RandomForestClassifier, IsolationForest
+        from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
+        from sklearn.model_selection import train_test_split
+        from xgboost import XGBClassifier
+        import joblib
+
         rng = np.random.default_rng(seed)
         rows=[]; labels=[]
         for i in range(4800):
@@ -58,10 +93,12 @@ class MLService:
         joblib.dump(self.xgb,"trained_models/xgboost.joblib")
         with open("trained_models/model_metadata.json","w") as f:
             json.dump({"version":"1.0.0","metrics":self.metrics,"feature_importance":self.feature_importance},f)
+        self._models_loaded = True
 
     def predict(self, payload: dict):
-        if self.rf is None:
-            self.train()
+        self._ensure_models()
+        import numpy as np
+
         protocol={"TCP":0,"UDP":1,"ICMP":2}.get(str(payload.get("protocol","TCP")).upper(),0)
         values=[payload.get("packet_count",100),payload.get("bytes_transferred",10000),payload.get("duration",1),payload.get("packet_rate",10),payload.get("failed_logins",0),payload.get("unique_connections",3),protocol,payload.get("destination_port",443),payload.get("source_frequency",5),payload.get("asset_criticality",50),payload.get("vulnerability_score",50),payload.get("historical_incidents",1)]
         X=np.asarray([values])

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
 import { Activity, AlertTriangle, BarChart3, Bot, Boxes, CircleUserRound, FlaskConical, Gauge, GitBranch, LayoutDashboard, LogOut, Menu, Network, Play, ShieldCheck, Siren, SlidersHorizontal, Sparkles } from 'lucide-react'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import './App.css'
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
@@ -61,6 +60,29 @@ function Metric({ icon: Icon, label, value, tone = 'blue' }: { icon: any, label:
   return <article className="metric"><div className={`metric-icon ${tone}`}><Icon size={20}/></div><div><span>{label}</span><strong>{value}</strong></div></article>
 }
 
+function TrendChart({ data }: { data: Array<{ t: string, risk: number, threat: number }> }) {
+  const width = 640
+  const height = 220
+  const left = 38
+  const right = 16
+  const top = 12
+  const bottom = 28
+  const chartWidth = width - left - right
+  const chartHeight = height - top - bottom
+  const x = (index: number) => left + index * chartWidth / (data.length - 1)
+  const y = (value: number) => top + chartHeight - value / 60 * chartHeight
+  const points = (key: 'risk' | 'threat') => data.map((item, index) => `${x(index)},${y(item[key])}`).join(' ')
+  const area = `${left},${top + chartHeight} ${points('risk')} ${left + chartWidth},${top + chartHeight}`
+  return <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: '100%' }} role="img" aria-label="Detection and risk trend chart">
+    <defs><linearGradient id="risk" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#58a6ff" stopOpacity=".28"/><stop offset="95%" stopColor="#58a6ff" stopOpacity="0"/></linearGradient></defs>
+    {[0, 15, 30, 45, 60].map(value => <g key={value}><line x1={left} y1={y(value)} x2={left + chartWidth} y2={y(value)} stroke="#1d2b3f"/><text x={left - 8} y={y(value) + 3} fill="#718096" fontSize="10" textAnchor="end">{value}</text></g>)}
+    {data.map((item, index) => <text key={item.t} x={x(index)} y={height - 7} fill="#718096" fontSize="10" textAnchor="middle">{item.t}</text>)}
+    <polygon points={area} fill="url(#risk)"/>
+    <polyline points={points('risk')} fill="none" stroke="#58a6ff" strokeWidth="2"/>
+    <polyline points={points('threat')} fill="none" stroke="#a78bfa" strokeWidth="2"/>
+  </svg>
+}
+
 function Dashboard() {
   const [data, setData] = useState<any>(null)
   const [error, setError] = useState('')
@@ -68,7 +90,7 @@ function Dashboard() {
   if (error) return <div className="error">Unable to load dashboard: {error}</div>
   if (!data) return <div className="loading">Loading command center...</div>
   const trend=[{t:'08:00',risk:32,threat:18},{t:'10:00',risk:38,threat:26},{t:'12:00',risk:31,threat:21},{t:'14:00',risk:49,threat:37},{t:'16:00',risk:42,threat:29},{t:'18:00',risk:36,threat:24}]
-  return <><header className="page-header"><div><p className="eyebrow">OPERATIONS OVERVIEW</p><h1>Security Command Center</h1></div><button className="status-button"><span/> SYSTEMS OPERATIONAL</button></header><section className="metric-grid"><Metric icon={Network} label="Virtual Assets" value={data.total_assets}/><Metric icon={Play} label="Active Simulations" value={data.active_simulations} tone="cyan"/><Metric icon={Siren} label="Detected Threats" value={data.detected_threats} tone="red"/><Metric icon={Gauge} label="Security Score" value={`${data.network_security_score}%`} tone="green"/></section><section className="dashboard-grid"><article className="panel trend-panel"><div className="panel-head"><div><p>THREAT INTELLIGENCE</p><h2>Detection & Risk Trends</h2></div><button className="icon-button"><SlidersHorizontal size={17}/></button></div><div className="chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={trend}><defs><linearGradient id="risk" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#58a6ff" stopOpacity={.28}/><stop offset="95%" stopColor="#58a6ff" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="#1d2b3f" vertical={false}/><XAxis dataKey="t" stroke="#718096"/><YAxis stroke="#718096"/><Tooltip/><Area type="monotone" dataKey="risk" stroke="#58a6ff" fill="url(#risk)"/><Area type="monotone" dataKey="threat" stroke="#a78bfa" fill="transparent"/></AreaChart></ResponsiveContainer></div></article><article className="panel risk-panel"><div className="panel-head"><div><p>RISK DISTRIBUTION</p><h2>Network Assets</h2></div></div><div className="risk-ring"><div className="ring-inner"><strong>{data.network_security_score}</strong><span>SECURITY</span></div></div><div className="risk-legend"><span><i className="low"/>Low <b>{data.risk_categories.LOW}</b></span><span><i className="medium"/>Medium <b>{data.risk_categories.MEDIUM}</b></span><span><i className="high"/>High <b>{data.risk_categories.HIGH}</b></span></div></article></section><section className="dashboard-grid bottom"><article className="panel"><div className="panel-head"><div><p>LIVE INVENTORY</p><h2>Virtual Network Assets</h2></div></div><div className="asset-list">{data.assets.map((a:any)=><div className="asset-row" key={a.id}><div className={`device-dot ${a.status==='WATCH'?'watch':''}`}><Network size={16}/></div><div><b>{a.name}</b><span>{a.id} · {a.type}</span></div><strong className={a.status==='WATCH'?'amber':'green'}>{a.status}</strong></div>)}</div></article><article className="panel"><div className="panel-head"><div><p>RECENT ACTIVITY</p><h2>Security Incidents</h2></div></div><div className="incident-list">{data.recent_incidents.length ? data.recent_incidents.map((i:any)=><div className="incident-row" key={i.id}><AlertTriangle size={16}/><div><b>{i.category}</b><span>{i.asset}</span></div><strong className="critical">{i.severity}</strong></div>) : <div className="empty">No incidents detected</div>}</div></article></section></>
+  return <><header className="page-header"><div><p className="eyebrow">OPERATIONS OVERVIEW</p><h1>Security Command Center</h1></div><button className="status-button"><span/> SYSTEMS OPERATIONAL</button></header><section className="metric-grid"><Metric icon={Network} label="Virtual Assets" value={data.total_assets}/><Metric icon={Play} label="Active Simulations" value={data.active_simulations} tone="cyan"/><Metric icon={Siren} label="Detected Threats" value={data.detected_threats} tone="red"/><Metric icon={Gauge} label="Security Score" value={`${data.network_security_score}%`} tone="green"/></section><section className="dashboard-grid"><article className="panel trend-panel"><div className="panel-head"><div><p>THREAT INTELLIGENCE</p><h2>Detection & Risk Trends</h2></div><button className="icon-button"><SlidersHorizontal size={17}/></button></div><div className="chart"><TrendChart data={trend}/></div></article><article className="panel risk-panel"><div className="panel-head"><div><p>RISK DISTRIBUTION</p><h2>Network Assets</h2></div></div><div className="risk-ring"><div className="ring-inner"><strong>{data.network_security_score}</strong><span>SECURITY</span></div></div><div className="risk-legend"><span><i className="low"/>Low <b>{data.risk_categories.LOW}</b></span><span><i className="medium"/>Medium <b>{data.risk_categories.MEDIUM}</b></span><span><i className="high"/>High <b>{data.risk_categories.HIGH}</b></span></div></article></section><section className="dashboard-grid bottom"><article className="panel"><div className="panel-head"><div><p>LIVE INVENTORY</p><h2>Virtual Network Assets</h2></div></div><div className="asset-list">{data.assets.map((a:any)=><div className="asset-row" key={a.id}><div className={`device-dot ${a.status==='WATCH'?'watch':''}`}><Network size={16}/></div><div><b>{a.name}</b><span>{a.id} · {a.type}</span></div><strong className={a.status==='WATCH'?'amber':'green'}>{a.status}</strong></div>)}</div></article><article className="panel"><div className="panel-head"><div><p>RECENT ACTIVITY</p><h2>Security Incidents</h2></div></div><div className="incident-list">{data.recent_incidents.length ? data.recent_incidents.map((i:any)=><div className="incident-row" key={i.id}><AlertTriangle size={16}/><div><b>{i.category}</b><span>{i.asset}</span></div><strong className="critical">{i.severity}</strong></div>) : <div className="empty">No incidents detected</div>}</div></article></section></>
 }
 
 function DigitalTwin() {
