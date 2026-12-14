@@ -212,12 +212,16 @@ def create_simulation(req:SimulationRequest,db:Session=Depends(get_db),user:User
     asset=db.scalar(select(Asset).where(Asset.asset_id==req.target_asset_id,Asset.owner_id==user.id));
     if not asset: raise HTTPException(404,"Target asset not found")
     sim=Simulation(owner_id=user.id,scenario=req.scenario,target_asset_id=req.target_asset_id,intensity=req.intensity,duration=req.duration,event_count=req.event_count,status="RUNNING",random_seed=req.random_seed); db.add(sim); db.commit(); db.refresh(sim)
-    rng=random.Random(req.random_seed); events=[]
+    rng=random.Random(req.random_seed); payloads=[]; event_specs=[]
     for i in range(req.event_count):
         packets=int(rng.uniform(200,5000)*(req.intensity/50)); bytes_=packets*rng.randint(500,4000); failed=rng.randint(0,30) if req.scenario=="BRUTE_FORCE" else rng.randint(0,3)
         payload={"packet_count":packets,"bytes_transferred":bytes_,"duration":round(rng.uniform(.2,30),2),"packet_rate":round(packets/rng.uniform(1,15),2),"failed_logins":failed,"unique_connections":rng.randint(3,60),"protocol":"TCP","destination_port":rng.choice([22,80,443,445,3389]),"source_frequency":round(rng.uniform(5,100),2),"asset_criticality":asset.criticality,"vulnerability_score":asset.vulnerability_score,"historical_incidents":rng.randint(0,8)}
-        result=ml_service.predict(payload)
-        ev=SyntheticEvent(simulation_id=sim.id,event_category=req.scenario,source_asset="EXT-SYNTHETIC",destination_asset=req.target_asset_id,protocol="TCP",packet_count=packets,byte_count=bytes_,duration=payload["duration"],failed_logins=failed,prediction=result["predicted_class"],confidence=result["confidence"],anomaly_score=result["anomaly_score"]); db.add(ev); events.append({"event_category":ev.event_category,"packet_count":packets,"prediction":ev.prediction,"confidence":ev.confidence,"anomaly_score":ev.anomaly_score})
+        payloads.append(payload)
+        event_specs.append({"packets":packets,"bytes":bytes_,"failed":failed,"duration":payload["duration"]})
+    results=ml_service.predict_many(payloads)
+    events=[]
+    for spec,result in zip(event_specs,results):
+        ev=SyntheticEvent(simulation_id=sim.id,event_category=req.scenario,source_asset="EXT-SYNTHETIC",destination_asset=req.target_asset_id,protocol="TCP",packet_count=spec["packets"],byte_count=spec["bytes"],duration=spec["duration"],failed_logins=spec["failed"],prediction=result["predicted_class"],confidence=result["confidence"],anomaly_score=result["anomaly_score"]); db.add(ev); events.append({"event_category":ev.event_category,"packet_count":spec["packets"],"prediction":ev.prediction,"confidence":ev.confidence,"anomaly_score":ev.anomaly_score})
     suspicious=sum(e["prediction"]!="NORMAL" for e in events)
     if suspicious:
         incident=Incident(owner_id=user.id,incident_id=f"INC-{sim.id:05}-{datetime.utcnow().strftime('%H%M')}",category=req.scenario,severity="CRITICAL" if suspicious/max(len(events),1)>.7 else "HIGH",related_asset=req.target_asset_id,status="INVESTIGATING")

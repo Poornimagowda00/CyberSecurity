@@ -95,21 +95,47 @@ class MLService:
             json.dump({"version":"1.0.0","metrics":self.metrics,"feature_importance":self.feature_importance},f)
         self._models_loaded = True
 
-    def predict(self, payload: dict):
+    def predict_many(self, payloads: list[dict]):
         self._ensure_models()
         import numpy as np
 
-        protocol={"TCP":0,"UDP":1,"ICMP":2}.get(str(payload.get("protocol","TCP")).upper(),0)
-        values=[payload.get("packet_count",100),payload.get("bytes_transferred",10000),payload.get("duration",1),payload.get("packet_rate",10),payload.get("failed_logins",0),payload.get("unique_connections",3),protocol,payload.get("destination_port",443),payload.get("source_frequency",5),payload.get("asset_criticality",50),payload.get("vulnerability_score",50),payload.get("historical_incidents",1)]
-        X=np.asarray([values])
-        predicted=str(self.rf.predict(X)[0])
-        probabilities=self.rf.predict_proba(X)[0]
-        xgb_id=int(self.xgb.predict(X)[0])
-        xgb_predicted=CLASSES[xgb_id]
-        confidence=float(probabilities.max())
-        anomaly_score=float(-self.iso.score_samples(X)[0])
-        ranked=sorted(zip(FEATURES,X[0],self.rf.feature_importances_),key=lambda item:abs(float(item[1]))*float(item[2]),reverse=True)[:4]
-        top=[{"feature":name,"value":round(float(value),2),"importance":round(float(imp),4)} for name,value,imp in ranked]
-        return {"predicted_class":predicted,"confidence":round(confidence,4),"xgboost_prediction":xgb_predicted,"anomaly_score":round(anomaly_score,4),"top_factors":top,"model_version":"1.0.0"}
+        rows = []
+        for payload in payloads:
+            protocol={"TCP":0,"UDP":1,"ICMP":2}.get(str(payload.get("protocol","TCP")).upper(),0)
+            rows.append([
+                payload.get("packet_count",100),
+                payload.get("bytes_transferred",10000),
+                payload.get("duration",1),
+                payload.get("packet_rate",10),
+                payload.get("failed_logins",0),
+                payload.get("unique_connections",3),
+                protocol,
+                payload.get("destination_port",443),
+                payload.get("source_frequency",5),
+                payload.get("asset_criticality",50),
+                payload.get("vulnerability_score",50),
+                payload.get("historical_incidents",1),
+            ])
+        X=np.asarray(rows)
+        predicted=self.rf.predict(X)
+        probabilities=self.rf.predict_proba(X)
+        xgb_ids=self.xgb.predict(X).astype(int)
+        anomaly_scores=-self.iso.score_samples(X)
+        results=[]
+        for index, values in enumerate(X):
+            ranked=sorted(zip(FEATURES,values,self.rf.feature_importances_),key=lambda item:abs(float(item[1]))*float(item[2]),reverse=True)[:4]
+            top=[{"feature":name,"value":round(float(value),2),"importance":round(float(imp),4)} for name,value,imp in ranked]
+            results.append({
+                "predicted_class":str(predicted[index]),
+                "confidence":round(float(probabilities[index].max()),4),
+                "xgboost_prediction":CLASSES[int(xgb_ids[index])],
+                "anomaly_score":round(float(anomaly_scores[index]),4),
+                "top_factors":top,
+                "model_version":"1.0.0",
+            })
+        return results
+
+    def predict(self, payload: dict):
+        return self.predict_many([payload])[0]
 
 ml_service=MLService()

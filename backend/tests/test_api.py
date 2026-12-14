@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 from app.main import app
+from app.ml_service import ml_service
 
 client = TestClient(app)
 
@@ -53,3 +54,9 @@ def test_prediction():
     response = client.post('/api/predictions', json={'packet_count':4000,'bytes_transferred':5000000,'duration':20,'packet_rate':300,'failed_logins':25,'unique_connections':40,'protocol':'TCP','destination_port':22,'source_frequency':80,'asset_criticality':90,'vulnerability_score':80,'historical_incidents':5})
     assert response.status_code == 200
     assert response.json()['predicted_class'] in {'NORMAL','DDOS','BRUTE_FORCE','PORT_SCAN','DATA_TRANSFER','MALWARE','INSIDER','UNAUTHORIZED_ACCESS'}
+
+def test_batch_prediction():
+    payload={'packet_count':4000,'bytes_transferred':5000000,'duration':20,'packet_rate':300,'failed_logins':25,'unique_connections':40,'protocol':'TCP','destination_port':22,'source_frequency':80,'asset_criticality':90,'vulnerability_score':80,'historical_incidents':5}
+    results = ml_service.predict_many([payload, payload])
+    assert len(results) == 2
+    assert all(result['predicted_class'] in {'NORMAL','DDOS','BRUTE_FORCE','PORT_SCAN','DATA_TRANSFER','MALWARE','INSIDER','UNAUTHORIZED_ACCESS'} for result in results)
